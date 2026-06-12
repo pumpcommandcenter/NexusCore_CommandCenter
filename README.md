@@ -562,3 +562,266 @@ npx ts-node backend/src/workers/stream-consumer.ts
 # Production
 node dist/workers/stream-consumer.js
 
+version: '3.8'
+
+services:
+  # ===================== REDIS =====================
+  redis:
+    image: redis:7-alpine
+    container_name: nexuscore-redis
+    restart: unless-stopped
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ===================== BACKEND API =====================
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: nexuscore-backend
+    restart: unless-stopped
+    ports:
+      - "4000:4000"
+    environment:
+      - NODE_ENV=production
+      - PORT=4000
+      - REDIS_URL=redis://redis:6379
+      - HYBRID_PUBLIC_KEY=${HYBRID_PUBLIC_KEY}
+      - HYBRID_PRIVATE_KEY=${HYBRID_PRIVATE_KEY}
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:4000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # ===================== STREAM WORKER =====================
+  stream-worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: nexuscore-stream-worker
+    restart: unless-stopped
+    command: node dist/workers/stream-consumer.js
+    environment:
+      - REDIS_URL=redis://redis:6379
+    depends_on:
+      redis:
+        condition: service_healthy
+      backend:
+        condition: service_started
+
+  # ===================== TRADE DESK (Frontend) =====================
+  trade-desk:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: nexuscore-trade-desk
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=production
+      - NEXT_PUBLIC_PUMP_MINT=${NEXT_PUBLIC_PUMP_MINT}
+      - NEXT_PUBLIC_NEW_TOKEN_MINT=${NEXT_PUBLIC_NEW_TOKEN_MINT}
+      - NEXT_PUBLIC_SOLANA_RPC=${NEXT_PUBLIC_SOLANA_RPC}
+      - NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID=${NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID}
+      - NEXT_PUBLIC_BACKEND_URL=http://backend:4000
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # ===================== PROMETHEUS =====================
+  prometheus:
+    image: prom/prometheus:v2.53.0
+    container_name: nexuscore-prometheus
+    restart: unless-stopped
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    ports:
+      - "9090:9090"
+    profiles:
+      - monitoring
+
+  # ===================== GRAFANA =====================
+  grafana:
+    image: grafana/grafana:11.1.0
+    container_name: nexuscore-grafana
+    restart: unless-stopped
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:-StrongPassword123!}
+    volumes:
+      - ./grafana:/etc/grafana/provisioning
+      - grafana_data:/var/lib/grafana
+    ports:
+      - "3001:3000"
+    depends_on:
+      - prometheus
+    profiles:
+      - monitoring
+
+volumes:
+  prometheus_data:
+  grafana_data:
+  redis_data:
+  import Redis from 'ioredis';
+import { 
+  createConsumerGroup, 
+  readFromConsumerGroup, 
+  acknowledgeMessage 
+} from '../utils/redis';
+
+const redis = new Redis(process.env.REDIS_URL || 'redis://localhost:6379');
+
+const DLQ_STREAM = 'events:dead-letter';
+
+const streams = [
+  { stream: 'events:trades', group: 'trade-processors', consumer: `worker-${process.pid}` },
+  { stream: 'events:launches', group: 'launch-processors', consumer: `worker-${process.pid}` },
+];
+
+async function processMessage(stream: string, message: any) {
+  try {
+    console.log(`[Worker] Processing from ${stream}:`, message.data);
+
+    if (stream === 'events:trades') {
+      // Add your business logic here
+      console.log(`Trade: ${message.data.symbol} - $${message.data.amount}`);
+    }
+
+    if (stream === 'events:launches') {
+      console.log(`Launch: ${message.data.symbol}`);
+    }
+
+    await new Promise(resolve => setTimeout(resolve, 50));
+
+  } catch (error) {
+    console.error(`[Worker] Failed to process message from ${stream}`, error);
+    
+    // Send to Dead Letter Queue
+    await redis.xadd(DLQ_STREAM, '*', 
+      'original_stream', stream,
+      'message_id', message.id,
+      'data', JSON.stringify(message.data),
+      'error', error instanceof Error ? error.message : 'Unknown error',
+      'timestamp', Date.now().toString()
+    );
+  }
+}
+
+async function startConsumer() {
+  console.log('🚀 Starting NexusCore Stream Worker with DLQ...');
+
+  for (const { stream, group } of streams) {
+    await createConsumerGroup(stream, group);
+  }
+
+  console.log('✅ Consumer groups ready');
+
+  while (true) {
+    for (const { stream, group, consumer } of streams) {
+      try {
+        const messages = await readFromConsumerGroup(stream, group, consumer, 5, 3000);
+
+        for (const message of messages) {
+          await processMessage(stream, message);
+          await acknowledgeMessage(stream, group, message.id);
+        }
+      } catch (error) {
+        console.error(`Error in stream ${stream}:`, error);
+        await new Promise(resolve => setTimeout(resolve, 1000));
+      }
+    }
+  }
+}
+
+// Graceful shutdown
+process.on('SIGINT', async () => {
+  console.log('\n🛑 Shutting down...');
+  await redis.quit();
+  process.exit(0);
+});
+
+startConsumer().catch(console.error);
+backend/
+├── src/
+│   ├── index.ts
+│   ├── routes/
+│   │   ├── trade.ts
+│   │   └── launch.ts
+│   ├── utils/
+│   │   ├── redis.ts
+│   │   ├── hybrid-signature-verifier.ts
+│   │   ├── hybrid-encryption.ts
+│   │   └── performance-metrics.ts
+│   └── workers/
+│       └── stream-consumer.ts
+├── Dockerfile
+└── package.json
+# Start everything (including stream worker + DLQ)
+docker compose -f docker/docker-compose.base44.yml --profile full up -d --build
+
+# View worker logs
+docker logs -f nexuscore-stream-worker
+
+# Check Dead Letter Queue
+docker exec -it nexuscore-redis redis-cli XLEN events:dead-letter
+# Start everything + Kafka
+docker compose -f docker/docker-compose.base44.yml --profile full,kafka up -d
+
+# Start only Kafka stack
+docker compose -f docker/docker-compose.base44.yml --profile kafka up -d
+  # ===================== KAFKA (Optional - High Throughput) =====================
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.5.0
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+    volumes:
+      - zookeeper_data:/var/lib/zookeeper/data
+    profiles:
+      - kafka
+
+  kafka:
+    image: confluentinc/cp-kafka:7.5.0
+    depends_on:
+      - zookeeper
+    ports:
+      - "9092:9092"
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    profiles:
+      - kafka
+     # Start full stack + Kafka
+docker compose -f docker/docker-compose.base44.yml --profile full,kafka up -d --build
+
+# Start only Kafka stack
+docker compose -f docker/docker-compose.base44.yml --profile kafka up -d
+
+
+
+
+
+
+
+
+
+
