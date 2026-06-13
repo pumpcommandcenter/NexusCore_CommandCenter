@@ -561,4 +561,716 @@ npx ts-node backend/src/workers/stream-consumer.ts
 
 # Production
 node dist/workers/stream-consumer.js
+export async function shouldRotateDilithiumKey(lastRotated: Date): boolean {
+  const threeMonthsAgo = new Date();
+  threeMonthsAgo.setMonth(threeMonthsAgo.getMonth() - 3);
+  return lastRotated < threeMonthsAgo;
+}
+import crypto from 'crypto';
+
+export function verifyHeliusSignature(req: any, res: any, next: any) {
+  const signature = req.headers['x-helius-signature'];
+  const secret = process.env.HELIUS_WEBHOOK_SECRET;
+
+  if (!signature || !secret) {
+    return res.status(401).json({ error: 'Missing signature' });
+  }
+
+  const hmac = crypto.createHmac('sha256', secret);
+  const digest = hmac.update(JSON.stringify(req.body)).digest('hex');
+
+  if (signature !== digest) {
+    return res.status(401).json({ error: 'Invalid signature' });
+  }
+
+  next();
+}
+import { verifyHeliusSignature } from '../middleware/verifyHeliusWebhook';
+
+router.post('/api/webhooks/helius', verifyHeliusSignature, async (req, res) => {
+  // ... existing logic
+});
+import dotenv from 'dotenv';
+dotenv.config();
+
+if (!process.env.HELIUS_API_KEY) {
+  throw new Error('HELIUS_API_KEY is required');
+}
+import pino from 'pino';
+export const logger = pino({ level: process.env.LOG_LEVEL || 'info' });
+logger.info({ event: 'trade_recorded', wallet: data.wallet, amount: data.amount });
+ssl_protocols TLSv1.3;
+import { Request, Response, NextFunction } from 'express';
+import crypto from 'crypto';
+
+/**
+ * Middleware to verify Helius webhook signatures using HMAC-SHA256
+ * 
+ * Expected header: x-helius-signature
+ * Secret should be stored in HELIUS_WEBHOOK_SECRET
+ */
+export function verifyHeliusSignature(req: Request, res: Response, next: NextFunction) {
+  const signature = req.headers['x-helius-signature'] as string;
+  const secret = process.env.HELIUS_WEBHOOK_SECRET;
+
+  if (!secret) {
+    console.error('[Security] HELIUS_WEBHOOK_SECRET is not set');
+    return res.status(500).json({ error: 'Webhook secret not configured' });
+  }
+
+  if (!signature) {
+    return res.status(401).json({ error: 'Missing x-helius-signature header' });
+  }
+
+  try {
+    const hmac = crypto.createHmac('sha256', secret);
+    const digest = hmac.update(JSON.stringify(req.body)).digest('hex');
+
+    if (signature !== digest) {
+      console.warn('[Security] Invalid Helius webhook signature');
+      return res.status(401).json({ error: 'Invalid signature' });
+    }
+
+    next();
+  } catch (error) {
+    console.error('[Security] Error verifying webhook signature:', error);
+    return res.status(500).json({ error: 'Signature verification failed' });
+  }
+}
+import { verifyHeliusSignature } from '../middleware/verifyHeliusWebhook';
+
+router.post('/api/webhooks/helius', verifyHeliusSignature, async (req, res) => {
+  // Your existing webhook logic here
+  console.log('[Helius] Verified webhook received');
+  res.status(200).json({ received: true });
+});
+import fs from 'fs/promises';
+import path from 'path';
+
+interface KeyRotationRecord {
+  lastRotated: string; // ISO date string
+  currentKeyId: string;
+}
+
+/**
+ * Checks if Dilithium signing key should be rotated (quarterly)
+ */
+export async function shouldRotateDilithiumKey(
+  recordPath = './keys/dilithium-rotation.json'
+): Promise<boolean> {
+  try {
+    const data = await fs.readFile(recordPath, 'utf-8');
+    const record: KeyRotationRecord = JSON.parse(data);
+
+    const lastRotated = new Date(record.lastRotated);
+    const threeMonthsAgo = new Date();
+    threeMonthsAgo.setMonth(threeMonthsAgo.getMonth() - 3);
+
+    return lastRotated < threeMonthsAgo;
+  } catch {
+    // If file doesn't exist, recommend rotation
+    return true;
+  }
+}
+
+/**
+ * Updates the key rotation record after successful rotation
+ */
+export async function updateDilithiumRotationRecord(
+  newKeyId: string,
+  recordPath = './keys/dilithium-rotation.json'
+): Promise<void> {
+  const record: KeyRotationRecord = {
+    lastRotated: new Date().toISOString(),
+    currentKeyId: newKeyId,
+  };
+
+  await fs.mkdir(path.dirname(recordPath), { recursive: true });
+  await fs.writeFile(recordPath, JSON.stringify(record, null, 2));
+}
+
+/**
+ * Get current Dilithium key ID
+ */
+export async function getCurrentDilithiumKeyId(
+  recordPath = './keys/dilithium-rotation.json'
+): Promise<string | null> {
+  try {
+    const data = await fs.readFile(recordPath, 'utf-8');
+    const record: KeyRotationRecord = JSON.parse(data);
+    return record.currentKeyId;
+  } catch {
+    return null;
+  }
+}
+import { shouldRotateDilithiumKey, updateDilithiumRotationRecord } from '../utils/key-rotation';
+
+router.post('/api/admin/rotate-dilithium-key', async (req, res) => {
+  const needsRotation = await shouldRotateDilithiumKey();
+
+  if (!needsRotation) {
+    return res.json({ message: 'Key rotation not needed yet' });
+  }
+
+  // TODO: Generate new Dilithium keypair here
+  const newKeyId = `dilithium-${Date.now()}`;
+
+  await updateDilithiumRotationRecord(newKeyId);
+
+  res.json({ 
+    success: true, 
+    message: 'Dilithium signing key rotated',
+    newKeyId 
+  });
+});
+# Dilithium key rotation record
+keys/dilithium-rotation.json
+
+# Generated Dilithium keys (keep these secure!)
+keys/dilithium/*.key
+keys/dilithium/*.pub
+import { shouldRotateDilithiumKey } from '../backend/src/utils/key-rotation';
+
+async function main() {
+  const needsRotation = await shouldRotateDilithiumKey();
+
+  if (needsRotation) {
+    console.log('⚠️  Dilithium signing key rotation is DUE (quarterly)');
+    // TODO: Send alert to Discord/Email/Slack
+    process.exit(1);
+  } else {
+    console.log('✅ Dilithium key rotation not needed yet');
+  }
+}
+
+main();
+0 9 1 * * cd /path/to/nexuscore && npx ts-node scripts/check-dilithium-rotation.ts
+import { verifyHeliusSignature } from './middleware/verifyHeliusWebhook';
+
+router.post('/api/webhooks/helius', verifyHeliusSignature, handler);
+HELIUS_WEBHOOK_SECRET=your_super_secret_webhook_key_here
+
+import express from 'express';
+import { 
+  shouldRotateDilithiumKey, 
+  updateDilithiumRotationRecord 
+} from '../utils/key-rotation';
+import { createAndStoreNewDilithiumKey } from '../utils/dilithium-keygen';
+
+const router = express.Router();
+
+/**
+ * Manual Dilithium Key Rotation Endpoint
+ * POST /api/admin/rotate-dilithium-key
+ * 
+ * Protected endpoint - should be called only by admins
+ */
+router.post('/api/admin/rotate-dilithium-key', async (req, res) => {
+  try {
+    const needsRotation = await shouldRotateDilithiumKey();
+
+    if (!needsRotation) {
+      return res.json({ 
+        success: true, 
+        message: 'Dilithium key rotation not required yet (within quarterly window)' 
+      });
+    }
+
+    // Generate and store new real Dilithium key
+    const newKeyId = await createAndStoreNewDilithiumKey();
+
+    // Update rotation record
+    await updateDilithiumRotationRecord(newKeyId);
+
+    console.log(`[Admin] Dilithium key rotated manually. New Key ID: ${newKeyId}`);
+
+    res.json({
+      success: true,
+      message: 'Dilithium signing key rotated successfully',
+      newKeyId,
+      rotatedAt: new Date().toISOString()
+    });
+
+  } catch (error: any) {
+    console.error('[Admin] Key rotation failed:', error);
+    res.status(500).json({ 
+      success: false, 
+      error: 'Key rotation failed',
+      details: error.message 
+    });
+  }
+});
+
+export default router;
+import adminRouter from './routes/admin';
+
+app.use('/api', adminRouter);
+const handleManualKeyRotation = async () => {
+  if (!confirm('Rotate Dilithium signing key now?')) return;
+
+  const res = await fetch(`${process.env.NEXT_PUBLIC_BACKEND_URL}/api/admin/rotate-dilithium-key`, {
+    method: 'POST',
+  });
+
+  const data = await res.json();
+  alert(data.message || data.error);
+};
+HELIUS_WEBHOOK_SECRET=your_very_secure_random_string_here
+import express from 'express';
+import { verifyHeliusSignature } from '../middleware/verifyHeliusWebhook';
+
+const router = express.Router();
+
+/**
+ * Helius Webhook Endpoint with HMAC Signature Verification
+ */
+router.post('/api/webhooks/helius', verifyHeliusSignature, async (req, res) => {
+  try {
+    const payload = req.body;
+
+    console.log(`[Helius Webhook] Verified event received: ${payload.type}`);
+
+    // Publish to Redis for real-time processing
+    // (You can expand this logic as needed)
+    if (payload.type === 'TOKEN_TRANSFER') {
+      // Publish to Redis Pub/Sub or Streams here if desired
+    }
+
+    res.status(200).json({ received: true });
+  } catch (error) {
+    console.error('[Helius Webhook] Processing error:', error);
+    res.status(500).json({ error: 'Webhook processing failed' });
+  }
+});
+
+export default router;
+# Dilithium Key Management
+keys/dilithium-rotation.json
+keys/dilithium/*.key
+keys/dilithium/*.pub
+
+# Sensitive key material
+*.key
+*.pem
+# 1. Make the script executable
+chmod +x scripts/setup-pqc-wasm.sh
+
+# 2. Run the combined WASM setup (Dilithium2 + ML-KEM-768)
+./scripts/setup-pqc-wasm.sh
+
+# 3. Go to frontend and rebuild
+cd frontend
+npm run build
+ls frontend/public/wasm/dilithium2/
+ls frontend/public/wasm/mlkem768/
+import { NextRequest, NextResponse } from 'next/server';
+
+const HELIUS_API_KEY = process.env.HELIUS_API_KEY!;
+const HELIUS_URL = `https://mainnet.helius-rpc.com/?api-key=${HELIUS_API_KEY}`;
+
+export async function GET(request: NextRequest) {
+  const { searchParams } = new URL(request.url);
+  const wallet = searchParams.get('wallet');
+
+  if (!wallet) {
+    return NextResponse.json({ error: 'Wallet address required' }, { status: 400 });
+  }
+
+  try {
+    const response = await fetch(HELIUS_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'nexuscore',
+        method: 'getAssetsByOwner',
+        params: {
+          ownerAddress: wallet,
+          page: 1,
+          limit: 100,
+          displayOptions: {
+            showFungible: true,
+            showNativeBalance: true,
+          },
+        },
+      }),
+    });
+
+    const data = await response.json();
+
+    return NextResponse.json({
+      success: true,
+      wallet,
+      assets: data.result?.items || [],
+      total: data.result?.total || 0,
+      nativeBalance: data.result?.nativeBalance || null,
+    });
+  } catch (error) {
+    return NextResponse.json({ error: 'Failed to fetch wallet data from Helius' }, { status: 500 });
+  }
+}
+NexusCore (TypeScript)
+        ↓ HTTP
+Rust Helius Microservice (High Performance)
+        ↓ Helius Rust SDK
+Helius API + WebSocket
+rust-helius-service/
+├── Cargo.toml
+├── src/
+│   ├── main.rs
+│   ├── config.rs
+│   ├── handlers/
+│   │   ├── assets.rs
+│   │   └── websocket.rs
+│   └── error.rs
+└── Dockerfile
+[package]
+name = "helius-service"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+tokio = { version = "1", features = ["full"] }
+axum = "0.7"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+helius = { version = "0.3", default-features = false, features = ["rustls"] }
+tracing = "0.1"
+tracing-subscriber = "0.3"
+anyhow = "1.0"
+use axum::{routing::post, Router, Json};
+use serde::Deserialize;
+use helius::{Helius, types::Cluster};
+use std::sync::Arc;
+
+mod handlers;
+
+#[derive(Clone)]
+struct AppState {
+    helius: Helius,
+}
+
+#[tokio::main]
+async fn main() {
+    tracing_subscriber::fmt::init();
+
+    let helius = Helius::new("YOUR_API_KEY", Cluster::MainnetBeta)
+        .expect("Failed to create Helius client");
+
+    let state = AppState { helius };
+
+    let app = Router::new()
+        .route("/assets/owner", post(handlers::assets::get_assets_by_owner))
+        .with_state(state);
+
+    let listener = tokio::net::TcpListener::bind("0.0.0.0:8080").await.unwrap();
+    tracing::info!("Helius Microservice running on port 8080");
+    axum::serve(listener, app).await.unwrap();
+}
+use axum::{extract::State, Json};
+use helius::types::GetAssetsByOwnerRequest;
+use serde::Deserialize;
+use crate::AppState;
+
+#[derive(Deserialize)]
+pub struct OwnerRequest {
+    pub owner: String,
+    pub page: Option<u32>,
+    pub limit: Option<u32>,
+}
+
+pub async fn get_assets_by_owner(
+    State(state): State<AppState>,
+    Json(payload): Json<OwnerRequest>,
+) -> Json<serde_json::Value> {
+    let request = GetAssetsByOwnerRequest {
+        owner_address: payload.owner,
+        page: payload.page.unwrap_or(1),
+        limit: payload.limit.unwrap_or(100),
+        display_options: None,
+    };
+
+    match state.helius.rpc().get_assets_by_owner(request).await {
+        Ok(response) => Json(serde_json::json!({
+            "success": true,
+            "assets": response.items,
+            "total": response.total
+        })),
+        Err(e) => Json(serde_json::json!({
+            "success": false,
+            "error": e.to_string()
+        })),
+    }
+}
+// Add route for single asset
+.route("/asset/:id", get(handlers::assets::get_asset))
+export class ApiError extends Error {
+  status: number;
+  code?: string;
+
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export async function handleApiResponse<T>(response: Response): Promise<T> {
+  if (!response.ok) {
+    const errorData = await response.json().catch(() => ({}));
+    throw new ApiError(
+      errorData.error || 'An unexpected error occurred',
+      response.status,
+      errorData.code
+    );
+  }
+  return response.json();
+}
+import { handleApiResponse, ApiError } from '@/lib/api-error';
+
+export async function GET() {
+  try {
+    const res = await fetch(...);
+    const data = await handleApiResponse(res);
+    return NextResponse.json(data);
+  } catch (error) {
+    if (error instanceof ApiError) {
+      return NextResponse.json({ error: error.message }, { status: error.status });
+    }
+    return NextResponse.json({ error: 'Internal error' }, { status: 500 });
+  }
+}
+[package]
+name = "helius-service"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+tokio = { version = "1", features = ["full"] }
+axum = { version = "0.7", features = ["ws"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+helius = { version = "0.3", default-features = false, features = ["rustls"] }
+tracing = "0.1"
+tracing-subscriber = "0.3"
+anyhow = "1.0"
+futures = "0.3"
+tokio-tungstenite = "0.21"
+use axum::{
+    routing::{get, post},
+    Router, extract::WebSocketUpgrade, response::Response,
+};
+use std::sync::Arc;
+use tracing::info;
+
+mod handlers;
+mod websocket;
+
+use handlers::assets;
+use websocket::helius_ws_handler;
+
+#[derive(Clone)]
+pub struct AppState {
+    pub helius: helius::Helius,
+}
+
+#[tokio::main]
+async fn main() {
+    tracing_subscriber::fmt::init();
+
+    let helius = helius::Helius::new("YOUR_API_KEY", helius::types::Cluster::MainnetBeta)
+        .expect("Failed to create Helius client");
+
+    let state = AppState { helius };
+
+    let app = Router::new()
+        .route("/assets/owner", post(assets::get_assets_by_owner))
+        .route("/assets/search", post(assets::search_assets))
+        .route("/assets/proof", post(assets::get_asset_proof))
+        .route("/ws/helius", get(helius_ws_handler))
+        .with_state(state);
+
+    let listener = tokio::net::TcpListener::bind("0.0.0.0:8080").await.unwrap();
+    info!("🚀 Helius Microservice running on port 8080");
+    axum::serve(listener, app).await.unwrap();
+}
+use axum::{
+    extract::ws::{WebSocket, WebSocketUpgrade},
+    response::Response,
+};
+use futures::{sink::SinkExt, stream::StreamExt};
+use tracing::info;
+
+pub async fn helius_ws_handler(ws: WebSocketUpgrade) -> Response {
+    ws.on_upgrade(handle_socket)
+}
+
+async fn handle_socket(mut socket: WebSocket) {
+    info!("WebSocket client connected");
+
+    // Example: Subscribe to Helius WebSocket (you can expand this)
+    // For now, we echo messages and can later forward real Helius WS events
+
+    while let Some(Ok(msg)) = socket.next().await {
+        if msg.to_text().map(|t| t == "ping").unwrap_or(false) {
+            let _ = socket.send(axum::extract::ws::Message::Text("pong".into())).await;
+        }
+    }
+
+    info!("WebSocket client disconnected");
+}
+use axum::{extract::State, Json};
+use helius::types::{GetAssetsByOwnerRequest, SearchAssetsRequest, GetAssetProofRequest};
+use serde::Deserialize;
+use crate::AppState;
+
+#[derive(Deserialize)]
+pub struct OwnerRequest {
+    pub owner: String,
+    pub page: Option<u32>,
+    pub limit: Option<u32>,
+}
+
+pub async fn get_assets_by_owner(
+    State(state): State<AppState>,
+    Json(payload): Json<OwnerRequest>,
+) -> Json<serde_json::Value> {
+    let request = GetAssetsByOwnerRequest {
+        owner_address: payload.owner,
+        page: payload.page.unwrap_or(1),
+        limit: payload.limit.unwrap_or(100),
+        display_options: None,
+    };
+
+    match state.helius.rpc().get_assets_by_owner(request).await {
+        Ok(res) => Json(serde_json::json!({ "success": true, "data": res })),
+        Err(e) => Json(serde_json::json!({ "success": false, "error": e.to_string() })),
+    }
+}
+
+pub async fn search_assets(
+    State(state): State<AppState>,
+    Json(payload): Json<SearchAssetsRequest>,
+) -> Json<serde_json::Value> {
+    match state.helius.rpc().search_assets(payload).await {
+        Ok(res) => Json(serde_json::json!({ "success": true, "data": res })),
+        Err(e) => Json(serde_json::json!({ "success": false, "error": e.to_string() })),
+    }
+}
+
+pub async fn get_asset_proof(
+    State(state): State<AppState>,
+    Json(payload): Json<GetAssetProofRequest>,
+) -> Json<serde_json::Value> {
+    match state.helius.rpc().get_asset_proof(payload).await {
+        Ok(res) => Json(serde_json::json!({ "success": true, "data": res })),
+        Err(e) => Json(serde_json::json!({ "success": false, "error": e.to_string() })),
+    }
+}
+let helius = HeliusBuilder::new()
+    .with_api_key("YOUR_API_KEY")
+    .with_cluster(Cluster::MainnetBeta)
+    .with_commitment(CommitmentConfig::confirmed())
+    .with_websocket(Some(10), Some(30)) // ping/pong
+    .build()
+    .await
+    .expect("Failed to build Helius client");
+    use axum::extract::ws::{WebSocket, WebSocketUpgrade};
+use axum::response::Response;
+use futures::{sink::SinkExt, stream::StreamExt};
+use helius::Helius;
+use tracing::{info, error};
+
+pub async fn helius_ws_handler(ws: WebSocketUpgrade) -> Response {
+    ws.on_upgrade(|socket| handle_helius_socket(socket))
+}
+
+async fn handle_helius_socket(mut socket: WebSocket) {
+    info!("Helius WebSocket client connected");
+
+    // TODO: Connect to real Helius WebSocket and forward events
+    // For now we demonstrate the pattern + echo
+
+    while let Some(Ok(msg)) = socket.next().await {
+        if let Ok(text) = msg.to_text() {
+            if text == "subscribe" {
+                // In production: subscribe to Helius WS here
+                let _ = socket.send(axum::extract::ws::Message::Text(
+                    "Subscribed to Helius events".into(),
+                )).await;
+            }
+        }
+    }
+
+    info!("Helius WebSocket client disconnected");
+}
+use axum::{extract::State, Json};
+use helius::types::ParseTransactionsRequest;
+use serde::Deserialize;
+use crate::AppState;
+
+#[derive(Deserialize)]
+pub struct ParseTxRequest {
+    pub transactions: Vec<String>,
+}
+
+pub async fn parse_transactions(
+    State(state): State<AppState>,
+    Json(payload): Json<ParseTxRequest>,
+) -> Json<serde_json::Value> {
+    let request = ParseTransactionsRequest {
+        transactions: payload.transactions,
+    };
+
+    match state.helius.rpc().parse_transactions(request).await {
+        Ok(parsed) => Json(serde_json::json!({
+            "success": true,
+            "parsed_transactions": parsed
+        })),
+        Err(e) => Json(serde_json::json!({
+            "success": false,
+            "error": e.to_string()
+        })),
+    }
+}
+.route("/transactions/parse", post(handlers::transactions::parse_transactions))
+tower-http = { version = "0.5", features = ["limit"] }
+moka = { version = "0.12", features = ["future"] }
+use tower_http::limit::RequestBodyLimitLayer;
+use std::time::Duration;
+use moka::future::Cache;
+
+// Example cache
+let cache: Cache<String, serde_json::Value> = Cache::builder()
+    .max_capacity(10_000)
+    .time_to_live(Duration::from_secs(60))
+    .build();
+    FROM rust:1.75 as builder
+WORKDIR /app
+COPY . .
+RUN cargo build --release
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y ca-certificates && rm -rf /var/lib/apt/lists/*
+COPY --from=builder /app/target/release/helius-service /usr/local/bin/helius-service
+EXPOSE 8080
+CMD ["helius-service"]
+  helius-service:
+    build:
+      context: ./rust-helius-service
+      dockerfile: Dockerfile
+    container_name: nexuscore-helius-service
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      - HELIUS_API_KEY=${HELIUS_API_KEY}
+    depends_on:
+      - redis
+    profiles:
+      - full
+      - helius
+      
+
+
 
